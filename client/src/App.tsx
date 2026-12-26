@@ -516,7 +516,7 @@ export default function App() {
               </span>
               <div>
                 <h3>Ball by ball</h3>
-                <p>Live delivery feed with AI commentary</p>
+                <p>Live delivery feed with AI or clearly marked fallback commentary</p>
               </div>
             </div>
 
@@ -751,6 +751,7 @@ function Tool({
         setItems(x =>
           x.some(i => i.id === r.id) ? x : [...x, r].slice(-20)
         );
+        setOutput('Message sent.');
       } else {
         const overs = Number(
           useLiveStore.getState().score?.overs || '0.0'
@@ -819,6 +820,7 @@ function Tool({
               type="button"
               onClick={() => setValue(x)}
               className={value === x ? 'selected' : ''}
+              aria-pressed={value === x}
               key={x}
             >
               {x}
@@ -840,6 +842,7 @@ function Tool({
     <>
       <form className="tool-form inline" onSubmit={send}>
         <input
+          aria-label={page === 'ask' ? 'Ask a question about the match' : 'Write a chat message'}
           value={value}
           onChange={e => setValue(e.target.value)}
           placeholder={
@@ -850,13 +853,13 @@ function Tool({
           maxLength={page === 'chat' ? 500 : 300}
         />
 
-        <button className="primary" disabled={busy || !value}>
+        <button className="primary" aria-label={page === 'chat' ? 'Send chat message' : 'Ask the match'} disabled={busy || !value}>
           {page === 'chat' ? <Send size={16} /> : <CircleHelp size={16} />}
         </button>
       </form>
 
       {page === 'ask' && output && (
-        <div className="answer">
+        <div className="answer" aria-live="polite">
           <Sparkles size={16} />
           <span>{output}</span>
         </div>
@@ -864,6 +867,7 @@ function Tool({
 
       {page === 'chat' && (
         <div className="tool-list">
+          {output && <p className="muted" role="status">{output}</p>}
           {items.map(i => (
             <div className="chat-row" key={i.id}>
               <span className="avatar small">

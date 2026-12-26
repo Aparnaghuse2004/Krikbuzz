@@ -1,88 +1,68 @@
 # Krikbuzz Live
 
-Krikbuzz Live is a mobile-first live cricket centre. The Node API persists each delivery before publishing it; a React client applies an ordered, deduplicated feed and catches up from PostgreSQL after reconnects. AI commentary runs outside the scoring path and has a deterministic local fallback.
+Krikbuzz Live is a React and Express cricket match centre. It stores deliveries in PostgreSQL, publishes live ball events over Socket.IO, and offers fan predictions, chat, and match questions.
 
-## Architecture
+## Setup
 
-```mermaid
-flowchart LR
-  Browser[React / Vite client] <-->|REST + Socket.IO /ws| API[Express API instances]
-  API --> PG[(PostgreSQL / Prisma)]
-  API <--> Redis[(Redis: Socket.IO adapter + rate limits)]
-  API --> Jobs[Async commentary worker]
-  Jobs --> AI[Gemini / Groq / OpenRouter]
-  Jobs --> PG
-```
-
-The original repository diagram is retained at [image.png](image.png).
-
-Folders: `client/` contains the responsive React interface and sequence-aware Zustand store; `server/` contains the Express, Socket.IO, match and API code; `prisma/` contains the database model and seed; `infrastructure/docker/` contains service images.
-
-## Stack and local start
-
-- React, TypeScript, Vite, Tailwind CSS, React Router, TanStack Query, Zustand, Lucide, Socket.IO client.
-- Node.js, TypeScript, Express, Socket.IO, Prisma, PostgreSQL, Redis, Zod, JWT, bcrypt.
-- Docker Compose runs PostgreSQL and Redis. The server and client image definitions are also provided.
+Requirements: Node.js 20+, npm, PostgreSQL 16+, and Redis 7+ for multi-instance coordination and shared rate limiting. Docker Compose is available for local services.
 
 ```sh
 cp .env.example .env
 npm install
 docker compose up -d postgres redis
-npx prisma generate
-npx prisma migrate dev --name init
+npm run db:generate
+npx prisma migrate deploy
 npm run db:seed
 npm run dev
 ```
 
-Open `http://localhost:5173`; API health is at `http://localhost:4000/api/health`. Docker can run the whole stack with `docker compose up --build`, after configuring `.env`. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` before seeding to provision an admin. Public signup always creates FAN accounts. Do not use the example secrets in a deployed environment.
+Open `http://localhost:5173`; the API health endpoint is `http://localhost:4000/api/health`. `.env` is ignored by Git. Do not use real credentials in a local demo. Signup creates FAN accounts only. For an admin, set `ADMIN_EMAIL` and a disposable `ADMIN_PASSWORD` in your local `.env` before running the seed. The seed hashes that password with bcrypt; it does not create a default admin.
 
-### Environment
+## Configuration
 
-`DATABASE_URL` (Postgres connection string), `REDIS_URL`, `JWT_SECRET` (long random secret), `PORT`, `CLIENT_ORIGIN`, `AI_PROVIDER` (`none`, `gemini`, `groq`, `openrouter`), provider key (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`), and optional `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Gemini, Groq and OpenRouter adapters are available for commentary and moderation. No credentials are needed for deterministic fallback behavior.
-
-## Data model
-
-`User` owns `Prediction` and `ChatMessage`; `Match` owns `Ball`, `Commentary`, predictions and chat. `Ball` has unique `(matchId, seq)` and the scorecard is aggregated from persisted deliveries. `Prediction` has unique `(userId, matchId, innings, overNumber)`. `Commentary` has unique `(matchId, ballSeq)` and a foreign key to the matching ball. Cascading deletes remove match/user dependents. Indexes support match history, innings/overs, chat timelines and prediction standings. Match total fields are updated in the same transaction for quick current state, while delivery records remain the recoverable source of scorecard truth.
+See [.env.example](.env.example) for names and safe placeholders. Required production settings include `DATABASE_URL`, `JWT_SECRET` (at least 32 characters), and `CLIENT_ORIGIN`. `REDIS_URL` enables shared Socket.IO fan-out, simulator leadership, and chat limits. `AI_PROVIDER` is `none`, `groq`, `gemini`, or `openrouter`; set only the matching API key. `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_MIN_INTERVAL_MS`, `AI_QUEUE_LIMIT`, and `AI_RETRY` control provider behavior. AI is optional; deterministic answers and labeled commentary fallback are used when it is unavailable.
 
 ## API
 
-All JSON errors use `{ "error": "..." }`; invalid Zod input returns 400, missing/invalid auth 401 and insufficient role 403.
+Bearer authentication uses `Authorization: Bearer <token>`. Passwords are bcrypt hashed; JWTs last seven days. Public signup always assigns FAN. The server checks ADMIN on simulation routes.
 
 | Method and path | Access | Purpose |
 |---|---|---|
-| `GET /api/health` | public | Health status |
-| `POST /api/auth/signup` | public | Create FAN and return JWT + user |
-| `POST /api/auth/login` | public | Verify credentials and return JWT + user |
-| `GET /api/matches` | public | Match cards and derived scorecards |
-| `GET /api/matches/:id/balls?since=0&limit=500` | public | Ascending delivery pages; `nextSince`/`hasMore` when another page exists |
-| `POST /api/matches/:id/predictions` | FAN/Admin | Submit `{innings, over, bucket}` (`0-5`, `6-10`, `11+`) before over starts |
-| `GET /api/matches/:id/leaderboard` | public | Ranked points and counts |
-| `POST /api/matches/:id/chat` | authenticated | Submit moderated chat, maximum 500 chars and 5 per 10 seconds/user |
-| `POST /api/matches/:id/ask` | authenticated | Ask for match facts; unsupported questions explicitly refuse |
-| `POST /api/matches/:id/simulate` | ADMIN | `{action:"start"|"pause"|"step"}` simulation control |
+| `GET /api/health` | Public | Health response |
+| `POST /api/auth/signup` | Public | Create FAN; `{name,email,password}` |
+| `POST /api/auth/login` | Public | Verify credentials; returns `{token,user}` |
+| `GET /api/matches` | Public | Match summaries and current innings scorecards |
+| `GET /api/matches/:id/balls?since=0&limit=500` | Public | Ascending ball history with pagination |
+| `POST /api/matches/:id/predictions` | Signed in | `{innings,over,bucket}`; one prediction per over |
+| `GET /api/matches/:id/leaderboard` | Public | Ranked prediction scores |
+| `GET /api/matches/:id/chat` | Signed in | Recent persistent chat |
+| `POST /api/matches/:id/chat` | Signed in | `{text}`; moderation and 5 messages per 10 seconds |
+| `POST /api/matches/:id/ask` | Signed in | `{question}`; response `{answer}` |
+| `POST /api/matches/:id/simulate` | ADMIN | `{action:"start"|"pause"|"step"}` |
 
-Auth uses `Authorization: Bearer <token>`. Passwords are bcrypt hashed. The access token currently lasts seven days.
+Validation failures return 400, missing/invalid authentication 401, insufficient role 403, moderated chat 422, rate limit 429, and duplicate prediction 409.
 
-## WebSocket and recovery
+## WebSocket
 
-Connect to Socket.IO at `/ws?matchId=demo&since=123`; authenticated clients may pass a bearer token in Socket.IO `auth.token`. The server joins the match room before reading a high-water sequence. It replays persisted rows in ascending batches, buffers deliveries published while replay runs, then flushes and deduplicates. A client sends its last fully applied sequence on reconnect. The client also persists its sequence in local storage and requests `GET /balls?since=N` if it sees a gap. The HTTP endpoint paginates instead of silently truncating a long outage. Commentary uses a separate `commentary` event keyed by ball sequence.
+Connect with Socket.IO at path `/ws`, for example `/ws?matchId=demo&since=123`. `ball` events contain `type: "ball"`, a match-wide increasing `seq`, innings/over/ball, delivery facts, score snapshot, and timestamp. Commentary arrives separately as `commentary` with `type`, `seq`, `text`, and `status` (`AI` or `FALLBACK`). Chat is emitted as `chat`. Clients should reconnect with their last fully applied sequence and use the paged balls endpoint if they observe a sequence gap.
 
-Ball events contain `type`, `seq`, `matchId`, innings/over/ball coordinates, runs/extras, wicket/legal flags, batter/bowler, a score snapshot and ISO timestamp. Socket.IO heartbeats and automatic exponential reconnects provide liveness and recovery.
+## Cricket rules and predictions
 
-## Cricket and prediction logic
+Wides and no-balls are illegal deliveries and do not advance the over. Byes and leg-byes are legal. Score, wicket, legal-ball, and run-rate values are derived from delivery rows for the current innings. The simulator is a demo ruleset with a limited lineup and simplified dismissal/strike behavior, not a full cricket scoring engine.
 
-The demo simulator generates legal scoring outcomes and extras, persists a monotonically sequenced delivery in a serializable transaction, updates its match summary, then publishes. Legal deliveries alone advance ball/over counts. Wides/no-balls count as extras and do not consume a legal ball. The demo uses named batting/bowling lineups, strike rotation for odd runs and over changes, and wicket replacement. It is intentionally a demo ruleset rather than a full competition engine.
+Prediction bucket scoring is exact=10, adjacent=3, otherwise=0. A unique database key rejects duplicate concurrent submissions. A prediction is accepted only for the next over before a delivery in that over begins.
 
-Prediction submissions reject an innings/over once its first legal ball begins and the unique key rejects duplicates. At over completion, the simulator computes total runs from persisted events and applies 10 for exact bucket, 3 for adjacent bucket and 0 otherwise. The `scoredAt IS NULL` guard makes retries idempotent.
+## Tests and builds
 
-## AI, moderation and Q&A
+```sh
+npm test
+npm run build
+```
 
-The delivery transaction and publish do not wait for an AI provider. A post-publish async task writes one unique commentary row and broadcasts it when ready; failure uses a concise deterministic line. Gemini, Groq and OpenRouter commentary adapters are selected by environment; no configured key means local fallback. Q&A numerical answers use Prisma-backed facts (score, wickets, run rate, boundaries, top batter, last bowler/over) and unsupported questions return `I don't have enough match data to answer that yet.` It does not pass unchecked LLM numbers through. Chat moderation calls the configured provider when available with a three second timeout and deterministic severe-abuse fallback, then applies Redis counters (single-process memory fallback if Redis is down).
+`npm test` runs Vitest unit tests. `npm run build` compiles the server TypeScript and creates the Vite production bundle. Database integration, real provider, Redis adapter, and 50-client load tests require the local services and external credentials described above; they have not been verified in this workspace. Current code-level limits are detailed in [ARCHITECTURE.md](ARCHITECTURE.md), and AI call behavior is recorded in [AI_USAGE_LOG.md](AI_USAGE_LOG.md).
 
-## Scaling and deployment
+In this audit, `npm test` passed 10 unit tests (including password hashing, JWT validation, and role helper checks), `npx tsc -p client/tsconfig.json` passed, and `npm run build` passed. PostgreSQL/Redis integration, actual provider responses, and concurrent Socket.IO load could not be run in this workspace; see the final audit report for the environment blockers.
 
-API processes are stateless apart from per-socket replay buffers. Redis adapter distributes Socket.IO room events and a Redis lease elects a single demo simulator. Redis also holds rate-limit counters. PostgreSQL indexes and bounded history pages keep reads predictable. At 100,000 connected fans, the first pressure points are socket memory/network fan-out and database connections/replay load. Use a dedicated Socket.IO tier, Redis Cluster or managed pub/sub, connection pooling (PgBouncer), read replicas for history, a durable event stream such as Kafka/NATS for fan-out, and shard matches/rooms across regions. The current implementation does not include production autoscaling, Redis cluster configuration, a durable transactional outbox, or an external load test.
+## Architecture
 
-## Tests and known limits
-
-Run `npm test` for cricket domain helper coverage and `npm run build` for TypeScript and client production builds. `docker compose up --build` starts services and deploys the committed initial Prisma migration. This environment cannot start containers (Docker is absent and Podman user namespaces are denied), so a PostgreSQL-backed end-to-end run and 50-client WebSocket load test could not be executed. Innings cycle automatically; completed demo matches restart as a new innings pair with a higher innings number and globally increasing ball sequence. Commentary retries are not yet implemented. These limits mean the repository is a functional implementation slice, not a verified 100k-user production deployment.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, tables, replay and scaling limitations. Prisma schema and versioned SQL migrations are in `prisma/`; apply committed migrations with `npx prisma migrate deploy`.
