@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  FAN
+  ADMIN
+}
+enum MatchStatus {
+  LIVE
+  INNINGS_BREAK
+  COMPLETE
+}
+enum CommentaryStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+model User {
+  id String @id @default(cuid())
+  name String
+  email String @unique
+  passwordHash String
+  role Role @default(FAN)
+  createdAt DateTime @default(now())
+  predictions Prediction[]
+  chatMessages ChatMessage[]
+}
+
+model Match {
+  id String @id
+  name String
+  status MatchStatus @default(LIVE)
+  currentInnings Int @default(1)
+  battingTeam String
+  bowlingTeam String
+  totalRuns Int @default(0)
+  totalWickets Int @default(0)
+  legalBalls Int @default(0)
+  currentOver Int @default(0)
+  target Int?
+  createdAt DateTime @default(now())
+  balls Ball[]
+  commentary Commentary[]
+  predictions Prediction[]
+  chatMessages ChatMessage[]
+}
+
+model Ball {
+  id String @id @default(cuid())
+  matchId String
+  seq Int
+  innings Int
+  overNumber Int
+  ballNumber Int
+  batter String
+  bowler String
+  runs Int
+  extras Int @default(0)
+  extraType String?
+  totalRuns Int
+  isWicket Boolean @default(false)
+  wicketType String?
+  isLegal Boolean @default(true)
+  commentaryStatus CommentaryStatus @default(PENDING)
+  createdAt DateTime @default(now())
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  commentary Commentary?
+  @@unique([matchId, seq])
+  @@index([matchId, innings, overNumber, seq])
+}
+
+model Prediction {
+  id String @id @default(cuid())
+  userId String
+  matchId String
+  innings Int
+  overNumber Int
+  bucket String
+  points Int @default(0)
+  scoredAt DateTime?
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  @@unique([userId, matchId, innings, overNumber])
+  @@index([matchId, points])
+}
+
+model ChatMessage {
+  id String @id @default(cuid())
+  userId String
+  matchId String
+  text String @db.VarChar(500)
+  moderationStatus String @default("APPROVED")
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  @@index([matchId, createdAt])
+}
+
+model Commentary {
+  id String @id @default(cuid())
+  matchId String
+  ballSeq Int
+  text String
+  status CommentaryStatus @default(READY)
+  createdAt DateTime @default(now())
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  ball Ball @relation(fields: [matchId, ballSeq], references: [matchId, seq], onDelete: Cascade)
+  @@unique([matchId, ballSeq])
+}
